@@ -37,10 +37,41 @@ function soundUI(){$('sound').textContent=sound?'♪ 음악 끄기':'♪ 음악 
 const fmt=t=>`${String(Math.floor(t/60)).padStart(2,'0')}:${String(Math.floor(t%60)).padStart(2,'0')}`;
 function timeline(){$('seek').value=time;$('elapsed').textContent=fmt(time);$('duration').textContent=fmt(motion.duration)}
 function tick(now){let dt=last?Math.min(.1,(now-last)/1000):0;last=now;if(motion&&!loading){if(playing){time+=dt*+$('speed').value;if(time>=motion.duration){if(loop){time%=motion.duration;if(sound)audio.currentTime=time}else{time=motion.duration;playing=false;playUI();audio.pause()}}if(sound&&!audio.paused&&Math.abs(audio.currentTime-time)>.22)audio.currentTime=time}draw();timeline();if(dt>0)fpsAvg=fpsAvg*.92+.08/dt;if(!cpu&&frameCounter%20===0)$('fps').textContent=Math.round(fpsAvg)+' FPS'}requestAnimationFrame(tick)}
-async function selectTrack(i){let id=++loadId;loading=true;audio.pause();$('status').textContent='VMD 로딩 중';try{let next=vmd(await file(config.motions[(i+3)%3]));if(id!==loadId)return;if(!next.duration||!model.bones.some(b=>next.tracks.has(b.name)||next.tracks.has(b.en)))throw Error('모델과 모션 골격 불일치');track=(i+3)%3;motion=next;time=0;lastMorph='!';$('seek').max=motion.duration;document.querySelectorAll('.track').forEach((b,j)=>{b.classList.toggle('active',j===track);b.setAttribute('aria-pressed',String(j===track))});$('status').textContent=cpu?'PMX + VMD · CPU 안전 모드':'PMX + VMD · 준비 완료';$('error').hidden=true;loading=false;syncAudio();window.MARIE_READY=true}catch(e){if(id!==loadId)return;loading=false;fail(e)}}
+// Retarget only the bundled T-pose dances, in player space (+Z toward audience).
+function softenArms(motion) {
+  const pitch = a => [Math.sin(a/2),0,0,Math.cos(a/2)];
+  const yaw = a => [0,Math.sin(a/2),0,Math.cos(a/2)];
+  const roll = a => [0,0,Math.sin(a/2),Math.cos(a/2)];
+  for (const [side,s] of [['左',1],['右',-1]]) {
+    const arm = motion.tracks.get(side+'腕');
+    const elbow = motion.tracks.get(side+'ひじ');
+    const wrist = motion.tracks.get(side+'手首');
+    if (!arm || !elbow) continue;
+    for (const key of arm) {
+      const [x,y,z] = qrot(key.q,[s,0,0]);
+      const drop = .09 + 1.08*Math.atan2(-y,Math.hypot(x,z));
+      // Keep the sweep and beat. Turn the upper arm so flexion brings
+      // the hand slightly inward as the arm approaches the torso.
+      const swing = .16 + .32*z;
+      const twist = -.26 - .48*Math.sin(drop);
+      key.q = qmul(pitch(-swing),qmul(roll(-s*drop),pitch(twist)));
+    }
+    for (const key of elbow) {
+      // Use the original bend amplitude to drive a single local hinge.
+      const [,y,z] = key.q;
+      const bend = .14 + 1.62*Math.hypot(y,z);
+      key.q = yaw(-s*bend);
+    }
+    for (const key of wrist || []) key.q = slerp(ident,key.q,.55);
+  }
+}
+async function selectTrack(i){let id=++loadId;loading=true;audio.pause();$('status').textContent='VMD 로딩 중';try{let next=vmd(await file(config.motions[(i+3)%3]));if(id!==loadId)return;if(!next.duration||!model.bones.some(b=>next.tracks.has(b.name)||next.tracks.has(b.en)))throw Error('모델과 모션 골격 불일치');track=(i+3)%3;
+if(config.motions[track] === `assets/motions/marie_${track+1}.vmd`) softenArms(next);
+motion=next;time=0;lastMorph='!';$('seek').max=motion.duration;document.querySelectorAll('.track').forEach((b,j)=>{b.classList.toggle('active',j===track);b.setAttribute('aria-pressed',String(j===track))});$('status').textContent=cpu?'PMX + VMD · CPU 안전 모드':'PMX + VMD · 준비 완료';$('error').hidden=true;loading=false;syncAudio();window.MARIE_READY=true}catch(e){if(id!==loadId)return;loading=false;fail(e)}}
 function fail(e){$('error').hidden=false;$('error').textContent='실행 오류: '+e.message+' · 로컬에서는 start.bat으로 실행하고, Chrome/Edge 하드웨어 가속을 확인하세요.';$('status').textContent='확인 필요';console.error(e)}
 async function init(){if(!gl&&!cpu)throw Error('그래픽 컨텍스트를 사용할 수 없습니다');let r=await fetch('data.json',{cache:'no-store'});if(!r.ok)throw Error('data.json 없음');config=await r.json();model=pmx(await file(config.model));if(gl)setup();else cpuVertices=model.vertices;let base=new URL(config.model,location.href);for(let name of model.textures)texs.push(await texture(new URL(name.replaceAll('\\','/'),base)));if(cpu){setupCPU();$('fps').textContent='CPU';$('quality').disabled=true;}$('modelLabel').textContent=config.label+(cpu?' · CPU 안전 모드':'');$('notice').textContent=(config.demo?'현재 원본이 아닌 검증용 마네킹입니다. Marie_Profile ZIP을 prepare_marie.bat에 끌어다 놓으면 원본 마리 PMX와 텍스처를 생성합니다. ':'Marie_Profile의 마리 전용 외형·텍스처·골격·표정 데이터에서 변환한 모델입니다. ')+`${model.vertices.length/8} 정점 · ${model.bones.length} 골격 · ${model.morphs.size} 표정 · ${model.materials.length} 재질`;titles.forEach(([title,desc],i)=>{let b=document.createElement('button');b.className='track';b.innerHTML=`<i>0${i+1}</i><span><strong>${title}</strong><small>${desc}</small></span>`;b.onclick=()=>selectTrack(i);$('tracks').append(b)});await selectTrack(0);requestAnimationFrame(tick)}
 $('play').onclick=()=>{if(!motion)return;if(time>=motion.duration)time=0;playing=!playing;playUI();syncAudio()};$('prev').onclick=()=>config&&selectTrack(track-1);$('next').onclick=()=>config&&selectTrack(track+1);$('sound').onclick=()=>{sound=!sound;soundUI();syncAudio()};$('loop').onclick=()=>{loop=!loop;$('loop').textContent=loop?'↻ 반복 켜짐':'↻ 반복 꺼짐';$('loop').setAttribute('aria-pressed',String(loop));audio.loop=loop};$('seek').oninput=()=>{if(!motion)return;time=+$('seek').value;if(sound)audio.currentTime=time;timeline()};$('speed').onchange=syncAudio;$('quality').onchange=()=>quality=+$('quality').value;$('reset').onclick=()=>{yaw=.2;pitch=.10;radius=Math.max(3.6,2.2/(canvas.clientWidth/canvas.clientHeight));target=[0,.81,0];$('camera').value='auto'};$('full').onclick=()=>{if(document.fullscreenElement)document.exitFullscreen();else $('stage').requestFullscreen?.().catch(()=>{})};
 canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);ptrs.set(e.pointerId,[e.clientX,e.clientY]);$('camera').value='free';drag=[e.clientX,e.clientY]};canvas.onpointermove=e=>{if(!ptrs.has(e.pointerId))return;let old=ptrs.get(e.pointerId);if(ptrs.size===2){let other=[...ptrs.entries()].find(([id])=>id!==e.pointerId)[1],a=Math.hypot(old[0]-other[0],old[1]-other[1]),b=Math.hypot(e.clientX-other[0],e.clientY-other[1]);radius=Math.max(1,Math.min(8,radius*a/Math.max(b,1)))}else{yaw-=(e.clientX-old[0])*.008;pitch=Math.max(-.3,Math.min(1.1,pitch+(e.clientY-old[1])*.008))}ptrs.set(e.pointerId,[e.clientX,e.clientY])};canvas.onpointerup=canvas.onpointercancel=e=>ptrs.delete(e.pointerId);canvas.addEventListener('wheel',e=>{e.preventDefault();$('camera').value='free';radius=Math.max(1,Math.min(8,radius*Math.exp(e.deltaY*.001)))},{passive:false});
 init().catch(fail);
 export {pmx,vmd,boneMatrices};
+
